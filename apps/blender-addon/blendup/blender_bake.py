@@ -12,7 +12,7 @@ import tempfile
 import bpy
 from mathutils import Vector
 
-from .core.bake import PAIR_KEY, ROLE_KEY, bake_groups, texture_stem
+from .core.bake import PAIR_KEY, ROLE_KEY, bake_groups, organize_selection, texture_stem
 
 CHANNELS = {"NORMAL": "Normal", "BASE_COLOR": "BaseColor", "ROUGHNESS": "Roughness", "METALLIC": "Metallic"}
 
@@ -71,16 +71,15 @@ def validate_pairs(pairs, options):
 
 
 def organize_pair(context):
-    low = context.view_layer.objects.active
-    highs = [o for o in context.selected_objects if o.type == "MESH" and o != low]
-    if not low or low.type != "MESH" or not highs:
+    active = context.view_layer.objects.active
+    selected = [obj for obj in context.selected_objects if obj.type == "MESH"]
+    if active not in selected or len(selected) < 2:
         raise ValueError("Sélectionne le ou les HIGH, puis le LOW en dernier (objet actif).")
+    key, low, highs = organize_selection(active, selected, bake_groups(context.scene.objects))
+    if not highs:
+        raise ValueError(f"{key} : sélectionne une source HIGH.")
     if any(not obj.is_editable for obj in [low, *highs]):
         raise ValueError("Rends les objets liés locaux avant d'organiser la paire.")
-    from .core.bake import object_role
-    key = object_role(low)[0]
-    if any(obj.get(PAIR_KEY) and str(obj[PAIR_KEY]).casefold() != key.casefold() for obj in highs):
-        raise ValueError("La sélection contient une autre paire de bake. Désélectionne-la avant d'organiser cette pièce.")
     texture_stem(key)
     from .scene_assets import organize_asset
     organize_asset(context, key, low, highs)
@@ -157,20 +156,43 @@ def clone_mesh(obj, scene, depsgraph, meshes):
     return clone
 
 
-def emission_source(material, channel):
+def emission_source(material, channel, node_groups, source_name):
     tree = material.node_tree
     output = next((n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
-    principled = output.inputs["Surface"].links[0].from_node if output and output.inputs["Surface"].is_linked else None
-    if not principled or principled.type != "BSDF_PRINCIPLED":
-        raise ValueError(f"{material.name} : les cartes PBR demandent un Principled BSDF relié directement à Material Output.")
-    source = principled.inputs[{"BASE_COLOR": "Base Color", "ROUGHNESS": "Roughness", "METALLIC": "Metallic"}[channel]]
-    emission = tree.nodes.new("ShaderNodeEmission")
-    if source.is_linked:
-        tree.links.new(source.links[0].from_socket, emission.inputs["Color"])
-    else:
-        value = source.default_value
-        emission.inputs["Color"].default_value = tuple(value) if channel == "BASE_COLOR" else (value, value, value, 1)
-    tree.links.new(emission.outputs[0], output.inputs["Surface"])
+    destination = output.inputs["Surface"] if output else None
+    while destination is not None and destination.is_linked and destination.links[0].is_valid:
+        shader = destination.links[0].from_socket
+        while shader.node.type == "REROUTE":
+            reroute_input = shader.node.inputs[0]
+            if not reroute_input.is_linked or not reroute_input.links[0].is_valid:
+                break
+            shader = reroute_input.links[0].from_socket
+        node = shader.node
+        if node.type == "BSDF_PRINCIPLED":
+            source = node.inputs[{"BASE_COLOR": "Base Color", "ROUGHNESS": "Roughness", "METALLIC": "Metallic"}[channel]]
+            emission = tree.nodes.new("ShaderNodeEmission")
+            if source.is_linked:
+                tree.links.new(source.links[0].from_socket, emission.inputs["Color"])
+            else:
+                value = source.default_value
+                emission.inputs["Color"].default_value = tuple(value) if channel == "BASE_COLOR" else (value, value, value, 1)
+            tree.links.new(emission.outputs[0], destination)
+            return
+        if node.type != "GROUP" or node.node_tree is None:
+            break
+
+        # Preserve the group's inputs and instance links while isolating its bake output.
+        identifier = shader.identifier
+        tree = node.node_tree.copy()
+        node_groups.append(tree)
+        node.node_tree = tree
+        output = next((n for n in tree.nodes if n.type == "GROUP_OUTPUT" and n.is_active_output), None)
+        destination = next((s for s in output.inputs if s.identifier == identifier), None) if output else None
+
+    raise ValueError(
+        f"{source_name} · {CHANNELS[channel]} : la sortie Surface doit mener à un Principled BSDF, "
+        "directement ou via un groupe de nœuds."
+    )
 
 
 def output_material(low, pair_name, images):
@@ -233,7 +255,7 @@ def bake_pairs(context, pairs, output_dir, options=None, progress=None):
                     progress(pair_index / len(pairs), pair["name"])
                 low = pair["LOW"][0]
                 scene = bpy.data.scenes.new(".BlendUpBake")
-                meshes, materials = [], []
+                meshes, materials, node_groups = [], [], []
                 images = {}
                 try:
                     scene.render.engine = "CYCLES"
@@ -287,7 +309,7 @@ def bake_pairs(context, pairs, output_dir, options=None, progress=None):
                                 materials.append(material)
                                 material.use_nodes = True
                                 if channel != "NORMAL":
-                                    emission_source(material, channel)
+                                    emission_source(material, channel, node_groups, original.name if original else obj.name)
                                 obj.data.materials.append(material)
                         with context.temp_override(scene=scene, view_layer=scene.view_layers[0], active_object=target, object=target, selected_objects=[target, *highs], selected_editable_objects=[target, *highs]):
                             for obj in scene.objects:
@@ -314,6 +336,8 @@ def bake_pairs(context, pairs, output_dir, options=None, progress=None):
                         bpy.data.meshes.remove(mesh)
                     for material in materials:
                         bpy.data.materials.remove(material)
+                    for node_group in node_groups:
+                        bpy.data.node_groups.remove(node_group)
 
             files, replaced = [], []
             backup = output_dir / "backups" / stamp

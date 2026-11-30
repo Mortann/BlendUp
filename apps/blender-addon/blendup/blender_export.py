@@ -1,5 +1,5 @@
 """Shared desktop/add-on export: bind clips explicitly and bake the evaluated rig."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import json
 
@@ -275,6 +275,42 @@ def prepared_export(context, objects, animations):
             bpy.ops.object.mode_set(mode=mode)
 
 
+@contextmanager
+def gltf_object_materials(context, objects):
+    """Expose object-linked materials to glTF's evaluated meshes during export."""
+    copies = []
+    original_slots = []
+    try:
+        for obj in objects:
+            if obj.type != "MESH" or not obj.is_editable:
+                continue
+            mesh = obj.data
+            overrides = [(index, slot.material) for index, slot in enumerate(obj.material_slots)
+                         if slot.link == "OBJECT" and slot.material != mesh.materials[index]]
+            if not overrides:
+                continue
+            if mesh.users > 1 or not mesh.is_editable:
+                temporary_mesh = mesh.copy()
+                copies.append((obj, mesh, temporary_mesh))
+                obj.data = temporary_mesh
+                mesh = temporary_mesh
+            else:
+                original_slots.extend((mesh, index, mesh.materials[index]) for index, _ in overrides)
+            for index, material in overrides:
+                mesh.materials[index] = material
+        if copies or original_slots:
+            context.view_layer.update()
+        yield
+    finally:
+        for mesh, index, material in reversed(original_slots):
+            mesh.materials[index] = material
+        for obj, mesh, temporary_mesh in reversed(copies):
+            obj.data = mesh
+            bpy.data.meshes.remove(temporary_mesh)
+        if copies or original_slots:
+            context.view_layer.update()
+
+
 def export_scene(output, export_format, context=None, selected_only=False,
                  apply_modifiers=True, animations=True):
     context = context or bpy.context
@@ -287,15 +323,16 @@ def export_scene(output, export_format, context=None, selected_only=False,
     try:
         with without_bake_containers(context), prepared_export(context, objects, animations) as has_clips:
             if export_format == "glb":
-                result = bpy.ops.export_scene.gltf(
-                    filepath=str(temporary), export_format="GLB", use_selection=True,
-                    export_apply=apply_modifiers, export_animations=animations,
-                    export_animation_mode="ACTIONS", export_anim_single_armature=False,
-                    export_frame_range=False, export_frame_step=1, export_force_sampling=True,
-                    export_def_bones=True, export_hierarchy_flatten_bones=True,
-                    export_anim_slide_to_zero=True,
-                    export_reset_pose_bones=True, export_rest_position_armature=True,
-                )
+                with gltf_object_materials(context, objects) if apply_modifiers else nullcontext():
+                    result = bpy.ops.export_scene.gltf(
+                        filepath=str(temporary), export_format="GLB", use_selection=True,
+                        export_apply=apply_modifiers, export_animations=animations,
+                        export_animation_mode="ACTIONS", export_anim_single_armature=False,
+                        export_frame_range=False, export_frame_step=1, export_force_sampling=True,
+                        export_def_bones=True, export_hierarchy_flatten_bones=True,
+                        export_anim_slide_to_zero=True,
+                        export_reset_pose_bones=True, export_rest_position_armature=True,
+                    )
             elif export_format == "fbx":
                 result = bpy.ops.export_scene.fbx(
                     filepath=str(temporary), use_selection=True, apply_unit_scale=True,

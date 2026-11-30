@@ -8,7 +8,7 @@ Pour une paire, nommer les maillages `Plastron_LOW` et `Plastron_HIGH`. Le nom e
 
 **Créer le HIGH** dans **N → BlendUp → Assets de bake** duplique le LOW actif avec un maillage indépendant, le nomme, organise la paire et sélectionne le HIGH. Aucun niveau de subdivision n’est imposé : ajouter les détails selon le besoin.
 
-Pour deux versions déjà créées : sélectionner les HIGH puis le LOW en dernier (ou utiliser **Tous** dans la liste) et cliquer **Organiser la paire**. Depuis BlendUp 0.4.1 / extension 0.8.1, seule cette paire est regroupée sous un objet vide Blender :
+Pour créer une paire à partir de maillages existants, sélectionner les HIGH puis le futur LOW en dernier et cliquer **Organiser la paire**. Une paire déjà reconnue conserve ses rôles, quel que soit l’objet actif. **Tous** sélectionne ses composants et rend le LOW actif. Chaque paire est regroupée sous un objet vide Blender.
 
 ```text
 Props/
@@ -28,6 +28,12 @@ Les composants doivent avoir le même parent, éventuellement le même os. Sinon
 
 Dans **Assets de bake**, **LOW**, **HIGH** et **CAGE** ajoutent ou retirent la version de la sélection, sans désélectionner les autres versions. Une version masquée est réaffichée lorsqu’on la sélectionne. **Tous** sélectionne les composants et rend le LOW actif. Les yeux changent seulement la visibilité de leur version ; **Voir seul** affiche et sélectionne une seule version de la paire.
 
+### Corriger les rôles d’une paire
+
+Dans **Assets de bake**, ouvre **Rôles** à côté de la paire. Le tableau affiche le nom de chaque maillage et son rôle actuel. Pour une paire à deux maillages, **Inverser LOW et HIGH** échange les rôles. Avec plusieurs sources, clique sur **LOW** sur la ligne de la nouvelle cible. L’ancien LOW devient HIGH et les autres sources gardent leur rôle. Tu peux aussi corriger une paire avec plusieurs LOW en choisissant la cible à conserver.
+
+Les rôles sont enregistrés sur les objets et utilisés par le bake, le contrôle UV et l’export. Un avertissement signale les suffixes qui diffèrent du rôle attribué. Les noms et les parents des objets sont conservés. Quand un ancien LOW devient HIGH, BlendUp lui remet son matériau source s’il le retrouve. Après un changement de cible, relance le bake, puis sauvegarde le `.blend`.
+
 L’ancien mode global **Vue Assets / Détails**, qui filtrait tous les objets de l’Outliner, et le bouton **Simplifier** sont supprimés. L’organisation ne change aucun filtre de l’Outliner. Les fichiers de bake sauvegardés avec l’ancien filtre Assets retrouvent leurs objets à l’ouverture. Les assets restent dépliables en permanence, sans changer de mode d’affichage.
 
 Les opérations sont annulables par Ctrl+Z et n’enregistrent pas le fichier automatiquement. L’export et le contrôle UV utilisent le LOW lorsqu’il est masqué par les commandes de visibilité BlendUp. Les restrictions manuelles et les collections exclues restent respectées. Sauvegarder le `.blend` pour conserver l’organisation.
@@ -41,7 +47,7 @@ Les HIGH et CAGE associés à un LOW sont exclus des exports et des mesures UV. 
 3. Cliquer **Bake · créer et brancher**.
 4. Vérifier le résultat, puis sauvegarder le `.blend` pour conserver les nouveaux matériaux.
 
-Les cartes disponibles sont les normales, la couleur sans éclairage, la rugosité et le métal. Les cartes PBR demandent un Principled BSDF relié directement à la sortie du matériau HIGH. Les graphes procéduraux connectés à ses entrées sont bakés via une émission temporaire, sans modifier les matériaux sources.
+Les cartes disponibles sont les normales, la couleur sans éclairage, la rugosité et le métal. Pour la couleur, la rugosité et le métal, la sortie du matériau HIGH doit mener à un Principled BSDF, directement ou à travers des groupes de nœuds. Les graphes procéduraux connectés à ses entrées sont bakés via une émission temporaire.
 
 Les fichiers sont rangés dans `textures/bakes/NomDuFichier/Plastron_Normal.png`, etc. Les variantes et LOD utilisent chacun le nom de leur fichier. Un rapport `bake-report.json` décrit les cartes produites. Lors d’un rebake, les fichiers précédents sont conservés dans `backups/DATE/`. Les résultats sont préparés dans un dossier temporaire avant de remplacer les textures.
 
