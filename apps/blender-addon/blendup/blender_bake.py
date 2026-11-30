@@ -157,20 +157,43 @@ def clone_mesh(obj, scene, depsgraph, meshes):
     return clone
 
 
-def emission_source(material, channel):
+def emission_source(material, channel, node_groups, source_name):
     tree = material.node_tree
     output = next((n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
-    principled = output.inputs["Surface"].links[0].from_node if output and output.inputs["Surface"].is_linked else None
-    if not principled or principled.type != "BSDF_PRINCIPLED":
-        raise ValueError(f"{material.name} : les cartes PBR demandent un Principled BSDF relié directement à Material Output.")
-    source = principled.inputs[{"BASE_COLOR": "Base Color", "ROUGHNESS": "Roughness", "METALLIC": "Metallic"}[channel]]
-    emission = tree.nodes.new("ShaderNodeEmission")
-    if source.is_linked:
-        tree.links.new(source.links[0].from_socket, emission.inputs["Color"])
-    else:
-        value = source.default_value
-        emission.inputs["Color"].default_value = tuple(value) if channel == "BASE_COLOR" else (value, value, value, 1)
-    tree.links.new(emission.outputs[0], output.inputs["Surface"])
+    destination = output.inputs["Surface"] if output else None
+    while destination is not None and destination.is_linked and destination.links[0].is_valid:
+        shader = destination.links[0].from_socket
+        while shader.node.type == "REROUTE":
+            reroute_input = shader.node.inputs[0]
+            if not reroute_input.is_linked or not reroute_input.links[0].is_valid:
+                break
+            shader = reroute_input.links[0].from_socket
+        node = shader.node
+        if node.type == "BSDF_PRINCIPLED":
+            source = node.inputs[{"BASE_COLOR": "Base Color", "ROUGHNESS": "Roughness", "METALLIC": "Metallic"}[channel]]
+            emission = tree.nodes.new("ShaderNodeEmission")
+            if source.is_linked:
+                tree.links.new(source.links[0].from_socket, emission.inputs["Color"])
+            else:
+                value = source.default_value
+                emission.inputs["Color"].default_value = tuple(value) if channel == "BASE_COLOR" else (value, value, value, 1)
+            tree.links.new(emission.outputs[0], destination)
+            return
+        if node.type != "GROUP" or node.node_tree is None:
+            break
+
+        # Preserve the group's inputs and instance links while isolating its bake output.
+        identifier = shader.identifier
+        tree = node.node_tree.copy()
+        node_groups.append(tree)
+        node.node_tree = tree
+        output = next((n for n in tree.nodes if n.type == "GROUP_OUTPUT" and n.is_active_output), None)
+        destination = next((s for s in output.inputs if s.identifier == identifier), None) if output else None
+
+    raise ValueError(
+        f"{source_name} · {CHANNELS[channel]} : la sortie Surface doit mener à un Principled BSDF, "
+        "directement ou via un groupe de nœuds."
+    )
 
 
 def output_material(low, pair_name, images):
@@ -233,7 +256,7 @@ def bake_pairs(context, pairs, output_dir, options=None, progress=None):
                     progress(pair_index / len(pairs), pair["name"])
                 low = pair["LOW"][0]
                 scene = bpy.data.scenes.new(".BlendUpBake")
-                meshes, materials = [], []
+                meshes, materials, node_groups = [], [], []
                 images = {}
                 try:
                     scene.render.engine = "CYCLES"
@@ -287,7 +310,7 @@ def bake_pairs(context, pairs, output_dir, options=None, progress=None):
                                 materials.append(material)
                                 material.use_nodes = True
                                 if channel != "NORMAL":
-                                    emission_source(material, channel)
+                                    emission_source(material, channel, node_groups, original.name if original else obj.name)
                                 obj.data.materials.append(material)
                         with context.temp_override(scene=scene, view_layer=scene.view_layers[0], active_object=target, object=target, selected_objects=[target, *highs], selected_editable_objects=[target, *highs]):
                             for obj in scene.objects:
@@ -314,6 +337,8 @@ def bake_pairs(context, pairs, output_dir, options=None, progress=None):
                         bpy.data.meshes.remove(mesh)
                     for material in materials:
                         bpy.data.materials.remove(material)
+                    for node_group in node_groups:
+                        bpy.data.node_groups.remove(node_group)
 
             files, replaced = [], []
             backup = output_dir / "backups" / stamp
