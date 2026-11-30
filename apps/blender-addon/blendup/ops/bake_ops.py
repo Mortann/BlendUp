@@ -3,6 +3,7 @@ from pathlib import Path
 import bpy
 
 from ..blender_bake import BakeOptions, bake_pairs, discover_pairs, organize_pair
+from ..core.bake import name_role
 
 
 class BLENDUP_PG_bake(bpy.types.PropertyGroup):
@@ -117,12 +118,15 @@ class BLENDUP_PT_bake(bpy.types.Panel):
         settings = context.scene.blendup_bake
         layout.label(text="HIGH → LOW · PNG + matériau", icon="TEXTURE")
         layout.operator("blendup.organize_bake", icon="EMPTY_AXIS")
-        layout.label(text="HIGH sélectionné, LOW actif en dernier")
+        layout.label(text="Nouvelle paire : LOW actif en dernier")
         layout.prop(settings, "scope")
         pairs = discover_pairs(context, settings.scope == "SELECTED")
         if pairs:
             for pair in pairs[:6]:
                 layout.label(text=f"{pair['name']} · {len(pair['HIGH'])} HIGH → {len(pair['LOW'])} LOW", icon="CHECKMARK")
+            if any(name_role(obj.name)[1] not in {"", role} for pair in pairs
+                   for role in ("LOW", "HIGH", "CAGE") for obj in pair[role]):
+                layout.label(text="Rôles à vérifier dans Assets de bake.", icon="ERROR")
             if len(pairs) > 6:
                 layout.label(text=f"… et {len(pairs) - 6} autre(s)")
         else:

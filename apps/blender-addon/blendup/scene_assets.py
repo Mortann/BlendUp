@@ -78,6 +78,53 @@ def organize_asset(context, key, low, highs):
     return container
 
 
+def restore_source_materials(obj):
+    unresolved = []
+    for slot in obj.material_slots:
+        material = slot.material
+        if not material:
+            continue
+        source = material.get("blendup_source_material") or material.get("blendup_atlas_source")
+        original = bpy.data.materials.get(source) if source else None
+        editable = not slot.is_property_readonly("link") and not slot.is_property_readonly("material")
+        if original and not original.get("blendup_baked") and editable:
+            slot.link, slot.material = "OBJECT", original
+        elif material.get("blendup_baked"):
+            unresolved.append(material.name)
+    return unresolved
+
+
+def set_asset_role(context, key, object_name, role):
+    group = bake_groups(context.scene.objects).get(key.casefold())
+    obj = context.scene.objects.get(object_name)
+    if not group or role not in ROLES or not any(obj in group[current] for current in ROLES):
+        raise ValueError("Ce maillage ne fait plus partie de cette paire.")
+    if role == "CAGE" and any(other != obj for other in group["CAGE"]):
+        raise ValueError(f"{key} : change d'abord le rôle de la cage actuelle.")
+    displaced = [other for other in group["LOW"] if other != obj] if role == "LOW" else []
+    assignments = [(other, "HIGH") for other in displaced] + [(obj, role)]
+    if any(not member.is_editable for member, _ in assignments):
+        raise ValueError("Rends les maillages liés locaux avant de changer leurs rôles.")
+
+    unresolved = []
+    for member, new_role in assignments:
+        if member not in group[new_role]:
+            if PREVIEW_LAYERS_KEY in member:
+                del member[PREVIEW_LAYERS_KEY]
+            if new_role == "HIGH":
+                unresolved.extend(restore_source_materials(member))
+        member[ROLE_KEY], member[PAIR_KEY] = new_role, group["name"]
+
+    layer = context.view_layer
+    if role == "LOW" and displaced and obj.name in layer.objects and obj.hide_get(view_layer=layer):
+        obj.hide_set(False, view_layer=layer)
+        for prior_low in displaced:
+            if prior_low.name in layer.objects:
+                prior_low.hide_set(True, view_layer=layer)
+    layer.update()
+    return sorted(set(unresolved))
+
+
 def create_high(context):
     low = context.view_layer.objects.active
     if not low or low.type != "MESH" or not low.is_editable:
@@ -91,10 +138,7 @@ def create_high(context):
     high.name = key + "_HIGH"
     next(iter(low.users_collection), context.scene.collection).objects.link(high)
     # Geometry is independent; keep deformation and source material, remove bake overrides.
-    for slot in high.material_slots:
-        source = slot.material.get("blendup_source_material", "") if slot.material else ""
-        if source and bpy.data.materials.get(source):
-            slot.link, slot.material = "OBJECT", bpy.data.materials[source]
+    restore_source_materials(high)
     high[ROLE_KEY], high[PAIR_KEY] = "HIGH", key
     try:
         organize_asset(context, key, low, [high])
