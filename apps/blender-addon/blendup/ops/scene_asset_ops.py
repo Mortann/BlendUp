@@ -1,8 +1,11 @@
 import bpy
 from bpy.app.handlers import persistent
 
-from ..core.bake import bake_groups
-from ..scene_assets import create_high, select_asset_role, show_asset_role, toggle_asset_visibility, align_high_parent, parent_signature
+from ..core.bake import PAIR_KEY, bake_groups, name_role
+from ..scene_assets import (
+    align_high_parent, create_high, parent_signature, select_asset_role, set_asset_role,
+    show_asset_role, toggle_asset_visibility,
+)
 
 
 class BLENDUP_OT_create_high(bpy.types.Operator):
@@ -73,6 +76,65 @@ class BLENDUP_OT_show_asset_role(bpy.types.Operator):
             return {"CANCELLED"}
 
 
+class BLENDUP_OT_toggle_asset_role_editor(bpy.types.Operator):
+    bl_idname = "blendup.toggle_asset_role_editor"
+    bl_label = "Rôles de la paire"
+    bl_description = "Affiche les objets de cette paire et permet de changer leurs rôles"
+    bl_options = {"INTERNAL"}
+    asset_key: bpy.props.StringProperty()
+
+    def execute(self, context):
+        wm = context.window_manager
+        wm.blendup_bake_roles_asset = "" if wm.blendup_bake_roles_asset == self.asset_key else self.asset_key
+        return {"FINISHED"}
+
+
+class BLENDUP_OT_set_asset_role(bpy.types.Operator):
+    bl_idname = "blendup.set_asset_role"
+    bl_label = "Attribuer le rôle de bake"
+    bl_description = "Choisir un LOW remplace le LOW actuel, qui devient HIGH"
+    bl_options = {"REGISTER", "UNDO"}
+    asset_key: bpy.props.StringProperty()
+    object_name: bpy.props.StringProperty()
+    role: bpy.props.EnumProperty(items=[("LOW", "LOW", "Cible du bake"), ("HIGH", "HIGH", "Source du bake"),
+                                       ("CAGE", "CAGE", "Cage de projection")], default="LOW")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT"
+
+    def execute(self, context):
+        try:
+            unresolved = set_asset_role(context, self.asset_key, self.object_name, self.role)
+        except ValueError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        if unresolved:
+            self.report({"WARNING"}, "Rôle modifié. Matériau source introuvable pour " + ", ".join(unresolved))
+        else:
+            self.report({"INFO"}, f"{self.object_name} · {self.role}")
+        return {"FINISHED"}
+
+
+def draw_role_editor(box, group):
+    table = box.column(align=True)
+    heading = table.row(align=True).split(factor=0.52)
+    heading.label(text="Maillage")
+    heading.label(text="Rôle")
+    for role in ("LOW", "HIGH", "CAGE"):
+        for obj in sorted(group[role], key=lambda member: member.name.casefold()):
+            row = table.row(align=True).split(factor=0.52)
+            hinted_role = name_role(obj.name)[1]
+            row.label(text=obj.name, icon="ERROR" if hinted_role and hinted_role != role else "MESH_DATA")
+            buttons = row.row(align=True)
+            for target in ("LOW", "HIGH", "CAGE"):
+                button = buttons.operator("blendup.set_asset_role", text=target, depress=role == target)
+                button.asset_key, button.object_name, button.role = group["name"], obj.name, target
+    if len(group["LOW"]) == len(group["HIGH"]) == 1:
+        button = box.operator("blendup.set_asset_role", text="Inverser LOW et HIGH")
+        button.asset_key, button.object_name, button.role = group["name"], group["HIGH"][0].name, "LOW"
+
+
 class BLENDUP_PT_scene_assets(bpy.types.Panel):
     bl_label = "Assets de bake"
     bl_idname = "BLENDUP_PT_scene_assets"
@@ -84,8 +146,11 @@ class BLENDUP_PT_scene_assets(bpy.types.Panel):
         layout = self.layout
         layout.operator("blendup.create_high", icon="DUPLICATE")
         layout.prop(context.window_manager, "blendup_scene_asset_search", text="", icon="VIEWZOOM")
-        query = context.window_manager.blendup_scene_asset_search.casefold().strip()
-        groups = sorted((g for g in bake_groups(context.scene.objects).values() if g["LOW"]), key=lambda g: g["name"].casefold())
+        wm = context.window_manager
+        query = wm.blendup_scene_asset_search.casefold().strip()
+        groups = sorted((g for g in bake_groups(context.scene.objects).values()
+                         if g["LOW"] or any(o.get(PAIR_KEY) for o in g["HIGH"] + g["CAGE"])),
+                        key=lambda g: g["name"].casefold())
         for group in groups:
             if query and query not in group["name"].casefold():
                 continue
@@ -93,7 +158,15 @@ class BLENDUP_PT_scene_assets(bpy.types.Panel):
             row = box.row(align=True)
             row.label(text=group["name"], icon="EMPTY_AXIS")
             button = row.operator("blendup.show_asset_role", text="Tous", icon="RESTRICT_SELECT_OFF")
-            button.asset_key, button.role = group["name"], "ALL"
+            button.asset_key, button.role, button.action = group["name"], "ALL", "SELECT"
+            editing = wm.blendup_bake_roles_asset == group["name"]
+            row.operator("blendup.toggle_asset_role_editor", text="Rôles", depress=editing).asset_key = group["name"]
+            if len(group["LOW"]) != 1 or len(group["CAGE"]) > 1:
+                box.label(text="Vérifie le LOW et la CAGE dans Rôles.", icon="ERROR")
+            elif not group["HIGH"]:
+                box.label(text="Ajoute une source HIGH.", icon="INFO")
+            if editing:
+                draw_role_editor(box, group)
             for role in ("LOW", "HIGH", "CAGE"):
                 if not group[role]:
                     continue
@@ -101,7 +174,7 @@ class BLENDUP_PT_scene_assets(bpy.types.Panel):
                 row = box.row(align=True)
                 selected = bool(targets) and all(o.select_get() for o in targets)
                 button = row.operator("blendup.show_asset_role", text=role, depress=selected)
-                button.asset_key, button.role = group["name"], role
+                button.asset_key, button.role, button.action = group["name"], role, "SELECT"
                 visible = any(o.visible_get() for o in targets)
                 button = row.operator("blendup.show_asset_role", text="", icon="HIDE_OFF" if visible else "HIDE_ON")
                 button.asset_key, button.role, button.action = group["name"], role, "VISIBILITY"
@@ -127,6 +200,7 @@ def restore_legacy_outliner_filters(_unused=None):
 
 def register_scene_assets():
     bpy.types.WindowManager.blendup_scene_asset_search = bpy.props.StringProperty(name="Rechercher un asset", default="", options={"SKIP_SAVE"})
+    bpy.types.WindowManager.blendup_bake_roles_asset = bpy.props.StringProperty(default="", options={"SKIP_SAVE"})
     # Blender restricts bpy.data while enabling an add-on from Preferences.
     bpy.app.timers.register(restore_legacy_outliner_filters, first_interval=0.1)
     bpy.app.handlers.load_post.append(restore_legacy_outliner_filters)
@@ -137,5 +211,6 @@ def unregister_scene_assets():
         bpy.app.timers.unregister(restore_legacy_outliner_filters)
     if restore_legacy_outliner_filters in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(restore_legacy_outliner_filters)
-    if hasattr(bpy.types.WindowManager, "blendup_scene_asset_search"):
-        del bpy.types.WindowManager.blendup_scene_asset_search
+    for name in ("blendup_scene_asset_search", "blendup_bake_roles_asset"):
+        if hasattr(bpy.types.WindowManager, name):
+            delattr(bpy.types.WindowManager, name)

@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from blendup.core.bake import bake_groups, bake_helpers, name_role, texture_stem
+from blendup.core.bake import bake_groups, bake_helpers, name_role, organize_selection, texture_stem
 
 
 class Mesh(dict):
@@ -16,6 +16,7 @@ class Mesh(dict):
 
     __hash__ = object.__hash__
     __eq__ = object.__eq__
+    __ne__ = object.__ne__
 
 
 class BakeTests(unittest.TestCase):
@@ -36,6 +37,25 @@ class BakeTests(unittest.TestCase):
     def test_lone_high_is_not_removed_from_ordinary_assets(self):
         high = Mesh("Temple_HIGH")
         self.assertEqual(bake_helpers([high]), set())
+
+    def test_organizing_keeps_low_high_and_cage_even_when_high_is_active(self):
+        low, high, cage = Mesh("Plastron"), Mesh("Plastron_HIGH"), Mesh("Plastron_CAGE")
+        detail = Mesh("Détails")
+        selection = [low, high, cage, detail]
+        self.assertEqual(organize_selection(high, selection, bake_groups(selection)),
+                         ("Plastron", low, [high, detail]))
+
+    def test_mixing_established_pairs_is_rejected(self):
+        selection = [Mesh("Shield_LOW"), Mesh("Armor_HIGH", blendup_bake_role="HIGH", blendup_bake_pair="Armor")]
+        with self.assertRaisesRegex(ValueError, "plusieurs paires"):
+            organize_selection(selection[0], selection, bake_groups(selection))
+
+    def test_unpaired_high_cannot_become_low_by_selection_order(self):
+        low, high = Mesh("Armure"), Mesh("Sculpt_HIGH")
+        selection = [low, high]
+        with self.assertRaisesRegex(ValueError, "LOW"):
+            organize_selection(high, selection, bake_groups(selection))
+        self.assertEqual(organize_selection(low, selection, bake_groups(selection)), ("Armure", low, [high]))
 
     def test_paths_remain_single_filename(self):
         self.assertEqual(texture_stem("../Étagère:HIGH"), "_Étagère_HIGH")

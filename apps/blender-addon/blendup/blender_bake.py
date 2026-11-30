@@ -12,7 +12,7 @@ import tempfile
 import bpy
 from mathutils import Vector
 
-from .core.bake import PAIR_KEY, ROLE_KEY, bake_groups, texture_stem
+from .core.bake import PAIR_KEY, ROLE_KEY, bake_groups, organize_selection, texture_stem
 
 CHANNELS = {"NORMAL": "Normal", "BASE_COLOR": "BaseColor", "ROUGHNESS": "Roughness", "METALLIC": "Metallic"}
 
@@ -71,16 +71,15 @@ def validate_pairs(pairs, options):
 
 
 def organize_pair(context):
-    low = context.view_layer.objects.active
-    highs = [o for o in context.selected_objects if o.type == "MESH" and o != low]
-    if not low or low.type != "MESH" or not highs:
+    active = context.view_layer.objects.active
+    selected = [obj for obj in context.selected_objects if obj.type == "MESH"]
+    if active not in selected or len(selected) < 2:
         raise ValueError("Sélectionne le ou les HIGH, puis le LOW en dernier (objet actif).")
+    key, low, highs = organize_selection(active, selected, bake_groups(context.scene.objects))
+    if not highs:
+        raise ValueError(f"{key} : sélectionne une source HIGH.")
     if any(not obj.is_editable for obj in [low, *highs]):
         raise ValueError("Rends les objets liés locaux avant d'organiser la paire.")
-    from .core.bake import object_role
-    key = object_role(low)[0]
-    if any(obj.get(PAIR_KEY) and str(obj[PAIR_KEY]).casefold() != key.casefold() for obj in highs):
-        raise ValueError("La sélection contient une autre paire de bake. Désélectionne-la avant d'organiser cette pièce.")
     texture_stem(key)
     from .scene_assets import organize_asset
     organize_asset(context, key, low, highs)

@@ -153,6 +153,34 @@ assert not low.hide_get() and high.hide_get() and low.select_get()
 toggle_asset_visibility(context, "Epaulière1_Droite", "HIGH")
 assert not high.hide_get() and not high.select_get() and low.select_get()
 
+# Reorganizing with the HIGH active must never replace an established LOW.
+high.select_set(True)
+context.view_layer.objects.active = high
+assert bpy.ops.blendup.organize_bake() == {"FINISHED"}
+assert (low[ROLE_KEY], high[ROLE_KEY]) == ("LOW", "HIGH")
+
+# An explicit role change repairs the group and restores the source material.
+source = bpy.data.materials.new("Original armor")
+baked = bpy.data.materials.new("Baked armor")
+baked["blendup_baked"], baked["blendup_source_material"] = True, source.name
+low.data.materials.append(baked)
+high.hide_set(True)
+assert bpy.ops.blendup.set_asset_role(asset_key="Epaulière1_Droite", object_name=high.name, role="LOW") == {"FINISHED"}
+assert (low[ROLE_KEY], high[ROLE_KEY]) == ("HIGH", "LOW")
+assert low.active_material == source and low.data.materials[0] == baked
+assert low.parent == high.parent == container
+assert low not in export_objects(context, False) and high in export_objects(context, False)
+pair = next(pair for pair in discover_pairs(context) if pair["name"] == "Epaulière1_Droite")
+assert pair["LOW"] == [high] and pair["HIGH"] == [low]
+assert bpy.ops.blendup.set_asset_role(asset_key="Epaulière1_Droite", object_name=low.name, role="LOW") == {"FINISHED"}
+assert (low[ROLE_KEY], high[ROLE_KEY]) == ("LOW", "HIGH")
+for member in (low, high):
+    del member[ROLE_KEY], member[PAIR_KEY]
+show_asset_role(context, "Epaulière1_Droite", "HIGH")
+assert low.hide_get() and low in export_objects(context, True)
+select_asset_role(context, "Epaulière1_Droite", "ALL")
+assert organize_pair(context) == "Epaulière1_Droite"
+
 # A new HIGH has independent geometry and preserved animation parenting.
 bpy.ops.object.empty_add(location=(3, 4, 5))
 parent = context.object

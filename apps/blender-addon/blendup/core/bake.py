@@ -48,6 +48,32 @@ def bake_groups(objects) -> dict[str, dict]:
     return groups
 
 
+def organize_selection(active, selected, groups):
+    """Resolve an explicit selection while keeping an existing pair's roles."""
+    active_key, active_role = object_role(active)
+    matches = []
+    for group in groups.values():
+        members = set(group["LOW"] + group["HIGH"] + group["CAGE"])
+        established = group["LOW"] or any(obj.get(PAIR_KEY) for obj in members)
+        if members.intersection(selected) and (established or group["name"].casefold() == active_key.casefold()):
+            matches.append((group, members))
+    if len(matches) > 1:
+        raise ValueError("La sélection contient plusieurs paires. Organise une paire à la fois.")
+    if not matches:
+        if active_role in {"HIGH", "CAGE"}:
+            raise ValueError("Sélectionne le maillage LOW en dernier pour créer la paire.")
+        return active_key, active, [obj for obj in selected if obj != active and object_role(obj)[1] != "CAGE"]
+
+    group, members = matches[0]
+    if len(group["LOW"]) > 1:
+        raise ValueError(f"{group['name']} : choisis un seul LOW dans Assets de bake → Rôles.")
+    if not group["LOW"] and active in members:
+        raise ValueError(f"{group['name']} : choisis le LOW dans Assets de bake → Rôles.")
+    low = group["LOW"][0] if group["LOW"] else active
+    highs = group["HIGH"] + [obj for obj in selected if obj != low and obj not in members and object_role(obj)[1] != "CAGE"]
+    return group["name"], low, highs
+
+
 def bake_helpers(objects) -> set:
     groups = bake_groups(objects)
     return ({obj for obj in objects if obj.get(ASSET_KEY)} |
@@ -59,11 +85,12 @@ def bake_helpers(objects) -> set:
 def preview_low_visibility(context):
     """Expose LOWs hidden only by HIGH preview, restoring the editing display."""
     layer = context.view_layer
+    lows = {obj for group in bake_groups(context.scene.objects).values() for obj in group["LOW"]}
     hidden = []
     eligible = set()
     try:
         for obj in layer.objects:
-            if layer.name not in obj.get(PREVIEW_LAYERS_KEY, ()) or object_role(obj)[1] != "LOW":
+            if obj not in lows or layer.name not in obj.get(PREVIEW_LAYERS_KEY, ()):
                 continue
             if obj.hide_get(view_layer=layer):
                 hidden.append(obj)
